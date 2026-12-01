@@ -208,3 +208,21 @@ Temucraft.PlayerSettings.Arachnophobia.Default = 0
 #        Default:     1
 
 Temucraft.PlayerSettings.Arachnophobia.PlayerChoice = 1
+
+#
+#    Temucraft.PlayerSettings.OtherFactionMounts.Default
+#        Description: With Temucraft.AccountWide.Mounts.OwnFactionOnly on (mod-temucraft-account-wide), mounts only
+#                     the other faction may ride are refused. 1 = a player who never picked may still ride the
+#                     other faction's mounts he owns. Neutral mounts always work.
+#        Default:     0
+
+Temucraft.PlayerSettings.OtherFactionMounts.Default = 0
+
+#
+#    Temucraft.PlayerSettings.OtherFactionMounts.PlayerChoice
+#        Description: Players may choose for themselves ("Ride the other faction's mounts I own" in the window, or
+#                     .temucraft settings othermounts on|off). Only offered while OwnFactionOnly is on.
+#                     0 = the line is hidden and everybody gets OtherFactionMounts.Default.
+#        Default:     1
+
+Temucraft.PlayerSettings.OtherFactionMounts.PlayerChoice = 1

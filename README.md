@@ -19,6 +19,7 @@ Every player picks his own rates and options in one window. Open it with `.temuc
 | Main | Ask before teleports and portals | on (default) / off: "Teleport to: <where>" Accept/Cancel before gossip teleports, city, dungeon and mage portals (also `.temucraft settings prompts teleports on\|off`) |
 | Main | Ask before opening chests | off (default) / on: "Open: <chest>" Accept/Cancel (`.temucraft settings prompts chests on\|off`) |
 | Main | Remind me that prompts can be turned off | on (default) / off: one chat line per login at the first prompt (`.temucraft settings prompts reminder on\|off`) |
+| Main | Ride the other faction's mounts I own | off (default) / on; only shown while mod-temucraft-account-wide refuses other-faction mounts (`Temucraft.AccountWide.Mounts.OwnFactionOnly`); also `.temucraft settings othermounts on\|off` |
 | Main | Go to the nearest graveyard | button (also `.temucraft graveyard`); alive or dead, anywhere by default (conf) |
 
 - **Account or character:** the top line of the window says where changes are saved. A character uses its own value,

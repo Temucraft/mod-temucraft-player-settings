@@ -85,6 +85,7 @@ namespace
         S_REP_GAIN, S_PUSHBACK, S_WORLD_CHANNEL, S_COMBAT_MAX,
         S_PROMPT_TELEPORT, S_PROMPT_CHEST, S_PROMPT_REMIND,
         S_ARACHNOPHOBIA,
+        S_OTHER_MOUNTS,
         S_COUNT
     };
 
@@ -129,6 +130,7 @@ namespace
         { "prompt_chest",  "Ask before opening chests",             KIND_TOGGLE, PAGE_MAIN,  63 },
         { "prompt_remind", "Remind me that prompts can be turned off", KIND_TOGGLE, PAGE_MAIN, 64 },
         { "arachnophobia", "Arachnophobia Mode (spiders look like crabs)", KIND_TOGGLE, PAGE_MAIN, 80 },
+        { "other_mounts",  "Ride the other faction's mounts I own", KIND_TOGGLE, PAGE_MAIN, 85 },
     } };
 
     std::array<char const*, 4> const PUSHBACK_NAMES = { "Server default", "Vanilla/TBC", "Wrath", "Retail (no pushback)" };
@@ -162,6 +164,9 @@ namespace
         bool promptReminderChoice = true;
         bool arachnophobiaDefault = false;   // Arachnophobia Mode for players who never picked
         bool arachnophobiaChoice = true;     // players may change it
+        bool otherMountsDefault = false;     // ride the other faction's mounts, for players who never picked
+        bool otherMountsChoice = true;       // players may change it...
+        bool otherMountsRestricted = true;   // ...offered only while mod-temucraft-account-wide refuses them
         std::array<Range, S_COUNT> ranges;
     } cfg;
 
@@ -198,6 +203,7 @@ namespace
             case S_PROMPT_CHEST:  return cfg.chestConfirmDefault ? 1.0f : 0.0f;
             case S_PROMPT_REMIND: return cfg.promptReminderDefault ? 1.0f : 0.0f;
             case S_ARACHNOPHOBIA: return cfg.arachnophobiaDefault ? 1.0f : 0.0f;
+            case S_OTHER_MOUNTS:  return cfg.otherMountsDefault ? 1.0f : 0.0f;
             default:              return 0.0f;
         }
     }
@@ -229,6 +235,8 @@ namespace
     {
         if (id == S_ARACHNOPHOBIA)
             return cfg.arachnophobiaChoice;
+        if (id == S_OTHER_MOUNTS)
+            return cfg.otherMountsChoice && cfg.otherMountsRestricted;
         switch (id)
         {
             case S_COMBAT_MAX:      return cfg.combatMaxChoice;
@@ -669,6 +677,7 @@ namespace
             case S_COMBAT_MAX: ApplyCombatSkills(player); break;
             case S_PROMPT_TELEPORT: case S_PROMPT_CHEST: case S_PROMPT_REMIND: ApplyPrompts(player); break;
             case S_ARACHNOPHOBIA: TemucraftArachnophobiaSet(player, Toggle(player, S_ARACHNOPHOBIA)); break;
+            case S_OTHER_MOUNTS: TemucraftSetPlayerAllowsOtherFactionMounts(player, Toggle(player, S_OTHER_MOUNTS)); break;
             default: break;
         }
     }
@@ -786,6 +795,7 @@ public:
         ApplyOfflineRest(player);
         JoinWorldChannel(player);
         TemucraftArachnophobiaSet(player, Toggle(player, S_ARACHNOPHOBIA));
+        TemucraftSetPlayerAllowsOtherFactionMounts(player, Toggle(player, S_OTHER_MOUNTS));
         ApplyCombatSkills(player);
         ApplyPrompts(player);
     }
@@ -1001,6 +1011,7 @@ public:
             { "temucraft settings combatskills", HandleCombatSkills, 103850, Console::No },
             { "temucraft settings arachnophobia", HandleArachnophobia, 103850, Console::No },
             { "temucraft settings prompts", HandlePrompts, 103850, Console::No },
+            { "temucraft settings othermounts", HandleOtherMounts, 103850, Console::No },
             { "temucraft graveyard", HandleGraveyard, 103851, Console::No },
         };
         return commandTable;
@@ -1018,6 +1029,41 @@ public:
     }
 
     // .temucraft settings combatskills [max | use]: without a word, says what it does and opens the window.
+    // .temucraft settings othermounts [on | off]: keep riding the other faction's mounts you own
+    static bool HandleOtherMounts(ChatHandler* handler, Optional<std::string> choice)
+    {
+        Player* player = handler->GetSession()->GetPlayer();
+        if (!cfg.enable)
+        {
+            handler->SendSysMessage(TemucraftModuleText(MODULE, handler, 1, "Player settings are off on this server."));
+            return true;
+        }
+        if (!Offered(S_OTHER_MOUNTS))
+        {
+            handler->SendSysMessage(!cfg.otherMountsRestricted
+                ? Text(player, 86, "On this server every mount you own can be ridden.")
+                : Text(player, 87, "On this server mounts of the other faction can't be ridden."));
+            return true;
+        }
+        if (choice)
+        {
+            std::string word = *choice;
+            std::transform(word.begin(), word.end(), word.begin(), ::tolower);
+            if (word == "on" || word == "1")
+                Set(player, S_OTHER_MOUNTS, 1.0f);
+            else if (word == "off" || word == "0")
+                Set(player, S_OTHER_MOUNTS, 0.0f);
+            else
+            {
+                handler->SendSysMessage(Text(player, 88, "Type on or off."));
+                return true;
+            }
+        }
+        handler->SendSysMessage(Text(player, 89, "Mounts only the other faction may ride (its racial and faction vendor mounts) are refused on this server. On: you can still ride the ones you own. Neutral mounts always work."));
+        handler->SendSysMessage(ValueText(player, S_OTHER_MOUNTS));
+        return true;
+    }
+
     static bool HandleCombatSkills(ChatHandler* handler, Optional<std::string> choice)
     {
         Player* player = handler->GetSession()->GetPlayer();
@@ -1179,6 +1225,10 @@ public:
         cfg.combatMaxChoice = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.CombatSkills.PlayerChoice", true);
         cfg.arachnophobiaDefault = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.Arachnophobia.Default", false);
         cfg.arachnophobiaChoice = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.Arachnophobia.PlayerChoice", true);
+        cfg.otherMountsDefault = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.OtherFactionMounts.Default", false);
+        cfg.otherMountsChoice = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.OtherFactionMounts.PlayerChoice", true);
+        // the refusal itself is mod-temucraft-account-wide's switch: the line is only offered while it is on
+        cfg.otherMountsRestricted = sConfigMgr->GetOption<bool>("Temucraft.AccountWide.Mounts.OwnFactionOnly", true, false);
         cfg.teleportConfirmDefault = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.TeleportConfirm.Default", true);
         cfg.teleportConfirmChoice = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.TeleportConfirm.PlayerChoice", true);
         cfg.chestConfirmDefault = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.ChestConfirm.Default", false);
