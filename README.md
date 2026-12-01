@@ -78,8 +78,9 @@ Every player picks his own rates and options in one window. Open it with `.temuc
 
 1. Put the module in `modules/`, re-run CMake and build.
 2. Apply `data/sql/db-characters`, `data/sql/db-world` and `data/sql/db-auth`.
-3. Commands are admin only by default. To give them to every player, apply
-   `data/sql/optional/mod_temucraft_player_settings_rbac_players.sql` to the auth database.
+3. `.temucraft settings` and `.temucraft graveyard` are for every player, on every realm and anywhere (no innkeeper
+   needed): the auth SQL links them to the player roles 195 and 1010 (and the admin roles 192 and 1014). The old
+   optional file `data/sql/optional/mod_temucraft_player_settings_rbac_players.sql` is no longer needed.
 4. Copy `conf/mod-temucraft-player-settings.conf.dist` to `mod-temucraft-player-settings.conf` and restart.
 
 ## Ids
