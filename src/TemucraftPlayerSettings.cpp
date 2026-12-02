@@ -54,9 +54,11 @@
 #include "SpellAuras.h"
 #include "SpellMgr.h"
 #include "StringConvert.h"
+#include "TemucraftAddonMessage.h"
 #include "TemucraftArachnophobia.h"
 #include "TemucraftModuleText.h"
 #include "TemucraftPlayerSettings.h"
+#include "TemucraftSettingsRegistry.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -776,6 +778,387 @@ namespace
     }
 }
 
+namespace
+{
+    // ---------------------------------------------------------------------------------------------------------------
+    // The Temucraft Settings window (TemucraftSettings.lua in mod-temucraft-client-version): every choice of every
+    // module (TemucraftSettingsRegistry.h), through addon messages with the prefix TSET (TemucraftAddonMessage.h).
+    //   client -> server  HELLO~<protocol>    the window is there: remember it, send the list
+    //                     LIST                send the list again
+    //                     SET~<id>~<value>    change a choice (same checks as the text commands)
+    //                     RESET~<id>          back to the default
+    //   server -> client  BEGIN~<version>~<count>
+    //                     C~<id>~<category>~<group>~<type>~<value>~<locked>~<since>~<min>~<max>~<step>~<source>~<has default>~<label>
+    //                     T~<id>~<tooltip>    O~<id>~<index>~<option name>
+    //                     END~<version>
+    //                     V~<id>~<value>~<source>~<locked>   a choice's value after a change
+    //                     OK~<id>  /  ERR~<id>~<reason>       the answer to SET / RESET
+    //                     OPEN                open the window (.temucraft settings)
+    //                     DENIED              the player may not use the settings (RBAC 103850)
+    // <type>: 0 switch, 1 list, 2 number, 3 button. <version>: the highest `since` of the choices sent.
+    char const* const WINDOW_PREFIX = "TSET";
+    constexpr uint32 WINDOW_PROTOCOL = 1;
+    constexpr uint32 PERMISSION_SETTINGS = 103850;
+    constexpr uint32 PERMISSION_GRAVEYARD = 103851;
+
+    struct TemucraftSettingsWindowClient : DataMap::Base
+    {
+        uint32 protocol = 0;
+    };
+
+    bool HasWindow(Player* player)
+    {
+        TemucraftSettingsWindowClient const* client = player->CustomData.Get<TemucraftSettingsWindowClient>("TemucraftSettingsWindow");
+        return client && client->protocol > 0;
+    }
+
+    std::string ChoiceText(Player* player, TemucraftChoice const& c, uint32 id, std::string const& fallback)
+    {
+        if (c.module.empty() || !id)
+            return fallback;
+        return TemucraftModuleText(c.module, player, id, fallback.c_str());
+    }
+
+    bool Permitted(Player* player, TemucraftChoice const& c)
+    {
+        return !c.permission || player->GetSession()->HasPermission(c.permission);
+    }
+
+    bool Locked(Player* player, TemucraftChoice const& c)
+    {
+        return !c.set || !Permitted(player, c) || (c.changeable && !c.changeable(player));
+    }
+
+    bool Shown(Player* player, TemucraftChoice const& c)
+    {
+        return c.get && (!c.shown || c.shown(player));
+    }
+
+    TemucraftChoice const* FindChoice(std::string const& id)
+    {
+        for (TemucraftChoice const& c : TemucraftChoices())
+            if (c.id == id)
+                return &c;
+        return nullptr;
+    }
+
+    std::string ChoiceSource(Player* player, TemucraftChoice const& c)
+    {
+        return c.source ? c.source(player) : "";
+    }
+
+    void SendWindow(Player* player, std::string const& text)
+    {
+        TemucraftAddonSend(player, WINDOW_PREFIX, text);
+    }
+
+    void SendValue(Player* player, TemucraftChoice const& c)
+    {
+        SendWindow(player, Acore::StringFormat("V~{}~{}~{}~{}", c.id, Format(c.get(player)), ChoiceSource(player, c), Locked(player, c) ? 1 : 0));
+    }
+
+    void SendChoiceList(Player* player)
+    {
+        if (!cfg.enable)
+            return;
+        if (!player->GetSession()->HasPermission(PERMISSION_SETTINGS))
+        {
+            SendWindow(player, "DENIED");
+            return;
+        }
+        std::vector<TemucraftChoice const*> list;
+        uint32 version = 0;
+        for (TemucraftChoice const& c : TemucraftChoices())
+            if (Shown(player, c))
+            {
+                list.push_back(&c);
+                version = std::max(version, c.since);
+            }
+        // the window keeps this order inside a page (groups in the order of their first choice)
+        std::stable_sort(list.begin(), list.end(), [](TemucraftChoice const* a, TemucraftChoice const* b) { return a->order < b->order; });
+        SendWindow(player, Acore::StringFormat("BEGIN~{}~{}", version, list.size()));
+        for (TemucraftChoice const* c : list)
+        {
+            SendWindow(player, Acore::StringFormat("C~{}~{}~{}~{}~{}~{}~{}~{}~{}~{}~{}~{}~{}", c->id, c->category,
+                TemucraftAddonClean(ChoiceText(player, *c, c->groupText, c->group)), uint32(c->type), Format(c->get(player)),
+                Locked(player, *c) ? 1 : 0, c->since, Format(c->min), Format(c->max), Format(c->step), ChoiceSource(player, *c),
+                c->defaultValue || c->reset ? 1 : 0, TemucraftAddonClean(ChoiceText(player, *c, c->labelText, c->label))));
+            if (!c->tip.empty())
+                SendWindow(player, Acore::StringFormat("T~{}~{}", c->id, TemucraftAddonClean(ChoiceText(player, *c, c->tipText, c->tip))));
+            for (std::size_t i = 0; i < c->options.size(); ++i)
+                SendWindow(player, Acore::StringFormat("O~{}~{}~{}", c->id, i,
+                    TemucraftAddonClean(ChoiceText(player, *c, c->options[i].textId, c->options[i].label))));
+        }
+        SendWindow(player, Acore::StringFormat("END~{}", version));
+    }
+
+    // The same checks as the text commands: settings on, RBAC, the server lets players choose, the value fits.
+    std::string CheckChange(Player* player, TemucraftChoice const& c)
+    {
+        if (!cfg.enable)
+            return Text(player, 1, "Player settings are off on this server.");
+        if (!Permitted(player, c))
+            return Text(player, 90, "You may not change this one.");
+        if (Locked(player, c))
+            return Text(player, 67, "The server decides this one.");
+        return "";
+    }
+
+    std::string ChangeChoice(Player* player, TemucraftChoice const& c, std::string const& text)
+    {
+        std::string why = CheckChange(player, c);
+        if (!why.empty())
+            return why;
+        std::string number = text;
+        std::replace(number.begin(), number.end(), ',', '.');
+        Optional<float> value = Acore::StringTo<float>(number);
+        if (!value || !std::isfinite(*value))
+            return Text(player, 51, "Please type a number, for example 1.5");
+        float v = *value;
+        switch (c.type)
+        {
+            case TemucraftChoiceType::Bool:
+                v = v >= 0.5f ? 1.0f : 0.0f;
+                break;
+            case TemucraftChoiceType::Enum:
+                v = std::round(v);
+                if (v < 0.0f || v >= float(c.options.size()))
+                    return Text(player, 91, "That is not one of the choices.");
+                break;
+            case TemucraftChoiceType::Number:
+                if (v < c.min - 0.0001f || v > c.max + 0.0001f)
+                    return Acore::StringFormat(Text(player, 92, "Pick a value from {} to {}."), Format(c.min), Format(c.max));
+                v = std::clamp(v, c.min, c.max);
+                break;
+            case TemucraftChoiceType::Action:
+                v = 1.0f;
+                break;
+        }
+        return c.set(player, v);
+    }
+
+    std::string ResetChoice(Player* player, TemucraftChoice const& c)
+    {
+        std::string why = CheckChange(player, c);
+        if (!why.empty())
+            return why;
+        if (c.reset)
+            return c.reset(player);
+        if (c.defaultValue)
+            return c.set(player, c.defaultValue(player));
+        return Text(player, 93, "This one has no default.");
+    }
+
+    void HandleWindowMessage(Player* player, std::string const& body)
+    {
+        std::vector<std::string> a = TemucraftAddonFields(body);
+        if (a.empty())
+            return;
+        if (a[0] == "HELLO")
+        {
+            uint32 protocol = a.size() > 1 ? Acore::StringTo<uint32>(a[1]).value_or(1) : 1;
+            player->CustomData.GetDefault<TemucraftSettingsWindowClient>("TemucraftSettingsWindow")->protocol = std::max<uint32>(protocol, 1);
+            SendChoiceList(player);
+            return;
+        }
+        if (a[0] == "LIST")
+        {
+            SendChoiceList(player);
+            return;
+        }
+        if ((a[0] != "SET" || a.size() < 3) && (a[0] != "RESET" || a.size() < 2))
+            return;
+        TemucraftChoice const* c = FindChoice(a[1]);
+        if (!c || !Shown(player, *c))
+        {
+            SendWindow(player, Acore::StringFormat("ERR~{}~{}", a[1], Text(player, 94, "This choice is not on this server.")));
+            return;
+        }
+        std::string why = a[0] == "SET" ? ChangeChoice(player, *c, a[2]) : ResetChoice(player, *c);
+        if (!why.empty())
+        {
+            SendWindow(player, Acore::StringFormat("ERR~{}~{}", c->id, TemucraftAddonClean(why)));
+            SendValue(player, *c);
+            return;
+        }
+        if (c->id == "save_for")
+            SendChoiceList(player);   // every value's source can change
+        else
+            SendValue(player, *c);
+        SendWindow(player, "OK~" + c->id);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // This module's own choices in the window (registered again on every config load: ranges and switches change).
+
+    struct NativeChoice
+    {
+        char const* category;
+        char const* group;
+        uint32 groupText;
+        uint32 order;
+        float step;
+        uint32 tipText;
+        char const* tip;
+    };
+
+    std::array<NativeChoice, S_COUNT> const NATIVE =
+    { {
+        { "experience", "", 0, 10, 1.0f, 100, "Off: no experience at all; quests give money instead, as at the top level." },
+        { "experience", "", 0, 11, 0.05f, 101, "Relative to the server: 2 doubles the normal amount, 0.5 halves it." },
+        { "experience", "", 0, 12, 0.05f, 101, "Relative to the server: 2 doubles the normal amount, 0.5 halves it." },
+        { "experience", "", 0, 13, 0.05f, 101, "Relative to the server: 2 doubles the normal amount, 0.5 halves it." },
+        { "experience", "", 0, 14, 0.05f, 101, "Relative to the server: 2 doubles the normal amount, 0.5 halves it." },
+        { "experience", "", 0, 15, 0.05f, 102, "Experience your hunter pet gets, relative to the server." },
+        { "experience", "Battleground kills", 11, 20, 0.05f, 103, "Experience for kills in this battleground, relative to the server." },
+        { "experience", "Battleground kills", 11, 21, 0.05f, 103, "Experience for kills in this battleground, relative to the server." },
+        { "experience", "Battleground kills", 11, 22, 0.05f, 103, "Experience for kills in this battleground, relative to the server." },
+        { "experience", "Battleground kills", 11, 23, 0.05f, 103, "Experience for kills in this battleground, relative to the server." },
+        { "experience", "Battleground kills", 11, 24, 0.05f, 103, "Experience for kills in this battleground, relative to the server." },
+        { "experience", "Battleground kills", 11, 25, 0.05f, 103, "Experience for kills in this battleground, relative to the server." },
+        { "rest", "Rested experience", 12, 10, 0.05f, 104, "How fast rested experience grows, between Blizzard's default and our recommended value." },
+        { "rest", "Rested experience", 12, 11, 0.05f, 104, "How fast rested experience grows, between Blizzard's default and our recommended value." },
+        { "rest", "Rested experience", 12, 12, 0.05f, 104, "How fast rested experience grows, between Blizzard's default and our recommended value." },
+        { "rest", "Rested experience", 12, 13, 0.05f, 105, "The most rested experience you can store, in levels." },
+        { "rest", "Regeneration", 13, 20, 0.05f, 106, "Out of combat regeneration, between Blizzard's default and our recommended value." },
+        { "rest", "Regeneration", 13, 21, 0.05f, 106, "Out of combat regeneration, between Blizzard's default and our recommended value." },
+        { "rest", "Regeneration", 13, 22, 0.05f, 107, "How fast rage drains out of combat (lower keeps it longer)." },
+        { "rest", "Regeneration", 13, 23, 0.05f, 107, "How fast runic power drains out of combat (lower keeps it longer)." },
+        { "gameplay", "", 0, 20, 0.05f, 108, "Reputation you gain, relative to the server. Losses stay the same." },
+        { "combat", "", 0, 20, 1.0f, 109, "How much taking damage pushes back your casts." },
+        { "gameplay", "", 0, 21, 1.0f, 110, "Join the cross-faction World channel when you log in." },
+        { "combat", "", 0, 10, 1.0f, 111, "Weapon skills, Unarmed and Defense. Off: they go up as you use them. On: always at the maximum for your level." },
+        { "prompts", "", 0, 10, 1.0f, 112, "\"Teleport to: <where>\" with Accept and Cancel before gossip teleports, city, dungeon and mage portals." },
+        { "prompts", "", 0, 11, 1.0f, 113, "\"Open: <chest>\" with Accept and Cancel before a chest is opened." },
+        { "prompts", "", 0, 12, 1.0f, 114, "One chat line per login, at the first prompt, saying they can be turned off." },
+        { "accessibility", "", 0, 10, 1.0f, 115, "Spiders look like crabs, nerubians like makrura, only for you. It doesn't change the game or its difficulty." },
+        { "gameplay", "", 0, 22, 1.0f, 116, "Mounts only the other faction may ride are refused on this server. On: you can still ride the ones you own." },
+    } };
+
+    float NativeDefault(uint8 id)
+    {
+        return ServerValue(id);
+    }
+
+    void RegisterNativeChoices()
+    {
+        for (uint8 id = 0; id < S_COUNT; ++id)
+        {
+            NativeChoice const& n = NATIVE[id];
+            TemucraftChoice c;
+            c.id = SETTINGS[id].key;
+            c.category = n.category;
+            c.group = n.group;
+            c.groupText = n.groupText;
+            c.order = n.order;
+            c.module = MODULE;
+            c.labelText = SETTINGS[id].textId;
+            c.label = SETTINGS[id].name;
+            c.tipText = n.tipText;
+            c.tip = n.tip;
+            c.since = 1;
+            c.permission = PERMISSION_SETTINGS;
+            switch (SETTINGS[id].kind)
+            {
+                case KIND_TOGGLE: c.type = TemucraftChoiceType::Bool; break;
+                case KIND_CHOICE:
+                    c.type = TemucraftChoiceType::Enum;
+                    for (char const* name : PUSHBACK_NAMES)
+                        c.options.push_back({ 0, name });
+                    c.max = float(PUSHBACK_NAMES.size() - 1);
+                    break;
+                default:
+                    c.type = TemucraftChoiceType::Number;
+                    c.min = cfg.ranges[id].min;
+                    c.max = cfg.ranges[id].max;
+                    c.step = n.step;
+                    break;
+            }
+            if (id == S_OTHER_MOUNTS)
+                c.shown = [](Player*) { return cfg.otherMountsRestricted; };   // nothing to choose while every mount works
+            else if (id == S_ARACHNOPHOBIA)
+                c.shown = [](Player*) { return TemucraftArachnophobiaDisplayCount() > 0; };
+            c.changeable = [id](Player*) { return Offered(id); };
+            c.get = [id](Player* player) { return Value(player, id); };
+            c.defaultValue = [id](Player*) { return NativeDefault(id); };
+            c.source = [id](Player* player)
+            {
+                if (!Offered(id))
+                    return std::string("server");
+                Source source;
+                Value(player, id, &source);
+                return std::string(source == SOURCE_CHARACTER ? "character" : source == SOURCE_ACCOUNT ? "account" : "server");
+            };
+            c.set = [id](Player* player, float value) { Set(player, id, value); return std::string(); };
+            c.reset = [id](Player* player) { Set(player, id, std::nullopt); return std::string(); };
+            TemucraftRegisterChoice(std::move(c));
+        }
+
+        // where the choices above are saved (only for this module's choices: the others say where they keep theirs)
+        TemucraftChoice scope;
+        scope.id = "save_for";
+        scope.category = "gameplay";
+        scope.order = 0;
+        scope.module = MODULE;
+        scope.labelText = 95;
+        scope.label = "Save my choices for";
+        scope.tipText = 96;
+        scope.tip = "The whole account, or only this character. A character uses its own choice, then the account's, then the server's.";
+        scope.type = TemucraftChoiceType::Enum;
+        scope.options = { { 97, "The whole account" }, { 98, "This character only" } };
+        scope.max = 1.0f;
+        scope.permission = PERMISSION_SETTINGS;
+        scope.get = [](Player* player) { return EditAccount(player) ? 0.0f : 1.0f; };
+        scope.set = [](Player* player, float value)
+        {
+            std::lock_guard lock(sLock);
+            sData[player->GetGUID().GetCounter()].editAccount = value < 0.5f;
+            return std::string();
+        };
+        TemucraftRegisterChoice(std::move(scope));
+
+        // the graveyard button
+        TemucraftChoice graveyard;
+        graveyard.id = "graveyard";
+        graveyard.category = "gameplay";
+        graveyard.order = 90;
+        graveyard.module = MODULE;
+        graveyard.labelText = 14;
+        graveyard.label = "Go to the nearest graveyard";
+        graveyard.tipText = 99;
+        graveyard.tip = "Takes you to the nearest friendly or neutral graveyard (also .temucraft graveyard).";
+        graveyard.type = TemucraftChoiceType::Action;
+        graveyard.permission = PERMISSION_GRAVEYARD;
+        graveyard.shown = [](Player*) { return cfg.graveyardAlive || cfg.graveyardDead; };
+        graveyard.get = [](Player*) { return 0.0f; };
+        graveyard.set = [](Player* player, float)
+        {
+            uint32 wait;
+            if (char const* why = GraveyardBlocked(player, wait))
+                return wait ? Acore::StringFormat(why, wait) : std::string(why);
+            GoToNearestGraveyard(player);
+            return std::string();
+        };
+        TemucraftRegisterChoice(std::move(graveyard));
+    }
+}
+
+class TemucraftPlayerSettings_Window : public PlayerScript
+{
+public:
+    TemucraftPlayerSettings_Window() : PlayerScript("TemucraftPlayerSettings_Window", { PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT }) { }
+
+    using PlayerScript::OnPlayerCanUseChat;
+    bool OnPlayerCanUseChat(Player* player, uint32 type, uint32 language, std::string& msg, Player* receiver) override
+    {
+        std::string body;
+        if (!TemucraftAddonParse(player, type, language, msg, receiver, WINDOW_PREFIX, body))
+            return true;
+        HandleWindowMessage(player, body);
+        return false;
+    }
+};
+
 class TemucraftPlayerSettings_Player : public PlayerScript
 {
 public:
@@ -1008,6 +1391,7 @@ public:
         static ChatCommandTable commandTable =
         {
             { "temucraft settings", HandleSettings, 103850, Console::No },
+            { "temucraft settings menu", HandleMenu, 103850, Console::No },
             { "temucraft settings combatskills", HandleCombatSkills, 103850, Console::No },
             { "temucraft settings arachnophobia", HandleArachnophobia, 103850, Console::No },
             { "temucraft settings prompts", HandlePrompts, 103850, Console::No },
@@ -1018,6 +1402,26 @@ public:
     }
 
     static bool HandleSettings(ChatHandler* handler)
+    {
+        if (!cfg.enable)
+        {
+            handler->SendSysMessage(TemucraftModuleText(MODULE, handler, 1, "Player settings are off on this server."));
+            return true;
+        }
+        Player* player = handler->GetSession()->GetPlayer();
+        if (HasWindow(player))
+        {
+            // the client has the Temucraft Settings window: open it (".temucraft settings menu" is the old one)
+            SendChoiceList(player);
+            SendWindow(player, "OPEN");
+            return true;
+        }
+        SendPage(player, PAGE_MAIN);
+        return true;
+    }
+
+    // .temucraft settings menu: the settings as a gossip window (the text version), also with the new client
+    static bool HandleMenu(ChatHandler* handler)
     {
         if (!cfg.enable)
         {
@@ -1260,6 +1664,7 @@ public:
         between(S_REGEN_MANA, "Mana", 1.0f, 1.5f);
         between(S_RAGE_LOSS, "Rage.Loss", 1.0f, 0.5f);
         between(S_RUNIC_LOSS, "RunicPower.Loss", 1.0f, 0.5f);
+        RegisterNativeChoices();
     }
 
     void OnStartup() override
@@ -1288,4 +1693,5 @@ void AddTemucraftPlayerSettingsScripts()
     new TemucraftPlayerSettings_Command();
     new TemucraftPlayerSettings_World();
     new TemucraftPlayerSettings_Delete();
+    new TemucraftPlayerSettings_Window();
 }

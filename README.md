@@ -2,6 +2,10 @@
 
 Every player picks his own rates and options in one window. Open it with `.temucraft settings`.
 
+With the Temucraft client (mod-temucraft-client-version) that is the **Temucraft Settings** window: every choice of
+every module on one screen, with switches, lists and sliders (see "The Temucraft Settings window" below). Without it,
+or with `.temucraft settings menu`, it is the gossip window described here.
+
 ## What players can change
 
 | Page | Setting | Range |
@@ -74,6 +78,70 @@ Every player picks his own rates and options in one window. Open it with `.temuc
   stay. `data/sql/db-characters/base/mod_temucraft_player_settings_character_cleanup.sql` removes rows of characters
   deleted before; safe to run again.
 
+## The Temucraft Settings window
+
+One window in the client (`TemucraftSettings.lua` in mod-temucraft-client-version) for every choice a player may make,
+not only this module's. Categories on the left (Gameplay, Combat, Accessibility, Scaling and difficulty, Prompts,
+Experience, Rest and regeneration), switches, lists, sliders and buttons on the right. A change is sent at once, the
+server checks it the same way as the text command, and a short chat line says what it is now.
+
+- **Open it:** Esc > Temucraft Settings, Options > Gameplay > Temucraft, `/tsettings`, or `.temucraft settings` (with
+  the new client the command opens the window; `.temucraft settings menu` always gives the gossip window). The other
+  text commands (`.temucraft settings prompts ...`, `.temucraft reagents on` ...) work as before.
+- **Locked:** a choice the server doesn't let players change (`PlayerChoice = 0`, `AllowChoice = 0`, min = max) or that
+  the player has no RBAC permission for is shown greyed with "The server decides". Choices that make no sense on this
+  server are left out (other-faction mounts while every mount works, Arachnophobia Mode without its world table).
+- **RBAC:** the window itself needs 103850 (like `.temucraft settings`); each choice also needs the permission of its
+  own text command (103851 graveyard, 102050 reagents, 101950 / 101951 auto-learn, 104402 / 104403 difficulty).
+- **Reopens when updated:** every choice has a settings version (`since`). The window remembers the highest version
+  the account saw (TemucraftStore, `ui.settings.seen`). When the server has a higher one, the window opens by itself
+  after login, after the other first-login prompts, and marks the added or changed choices "New".
+
+### Which choices are in it
+
+| Window id | Module | Category | Kind | Text command |
+|---|---|---|---|---|
+| `save_for` | this one | Gameplay | list: whole account / this character | (the gossip window's top line) |
+| `rep_gain`, `world_channel`, `other_mounts` | this one | Gameplay | slider, switch, switch | `.temucraft settings othermounts` |
+| `reagents` | mod-temucraft-classes | Gameplay | switch | `.temucraft reagents on\|off` |
+| `autolearn` | mod-temucraft-auto-learn | Gameplay | switch | `.temucraft autolearn on\|off` |
+| `graveyard` | this one | Gameplay | button | `.temucraft graveyard` |
+| `client.tutorials` | the client itself | Gameplay > Help | switch | `/ttutorial on\|off` |
+| `combat_max`, `pushback` | this one | Combat | switch, list | `.temucraft settings combatskills` |
+| `arachnophobia` | this one | Accessibility | switch | `.temucraft settings arachnophobia` |
+| `dscale_mode` | mod-dynamic-scaling | Scaling and difficulty | list: No Scaling / Simple / Advanced | `.scaling` |
+| `difficulty.*` (17) | mod-dynamic-scaling | Scaling and difficulty | sliders | `.temucraft difficulty set\|reset` |
+| `prompt_teleport`, `prompt_chest`, `prompt_remind` | this one | Prompts | switches | `.temucraft settings prompts` |
+| `xp_on`, `xp_*`, `xp_bg_*` | this one | Experience | switch, sliders | (window only) |
+| `rest_*`, `regen_*`, `rage_loss`, `runic_loss` | this one | Rest and regeneration | sliders | (window only) |
+
+### Settings versions
+
+| Version | What changed |
+|---|---|
+| 1 | The window: every choice above |
+
+Adding a choice (or changing what one does): give it `since` = the highest version in the table + 1, and add a line
+here. Players see the window open by itself once, with that choice marked "New".
+
+### Adding a choice from another module
+
+Copy `src/TemucraftSettingsRegistry.h` (canonical here) into the module and register the choice once at startup
+(from its `Add...Scripts` function, or its `OnAfterConfigLoad` when the range comes from the config):
+`TemucraftRegisterChoice({ id, category, group, order, module, label / labelText, tip / tipText, type, options,
+min, max, step, since, permission, shown, changeable, get, defaultValue, source, set, reset })`. `set` returns "" when
+done or the reason to show. A module that registers still builds and works without this module.
+
+### The protocol (addon prefix `TSET`, whispered to yourself)
+
+- client -> server: `HELLO~<protocol>` (at login: the window is there, send the list), `LIST`, `SET~<id>~<value>`,
+  `RESET~<id>`.
+- server -> client: `BEGIN~<version>~<count>`, then per choice
+  `C~<id>~<category>~<group>~<type>~<value>~<locked>~<since>~<min>~<max>~<step>~<source>~<has default>~<label>`
+  (type 0 switch, 1 list, 2 number, 3 button; source character / account / server), `T~<id>~<tooltip>`,
+  `O~<id>~<index>~<option>`, then `END~<version>`. After a change: `V~<id>~<value>~<source>~<locked>` and `OK~<id>`,
+  or `ERR~<id>~<reason>`. `OPEN` opens the window, `DENIED` when the account lacks 103850.
+
 ## Install
 
 1. Put the module in `modules/`, re-run CMake and build.
@@ -85,10 +153,10 @@ Every player picks his own rates and options in one window. Open it with `.temuc
 
 ## Ids
 
-- Player gossip menu 1269900. RBAC 103850-103899 (103850 settings, 103851 graveyard). Spells 1269900-1269901. World table `mod_temucraft_arachnophobia`. Texts (module_string) 80-84 are Arachnophobia Mode.
+- Player gossip menu 1269900. RBAC 103850-103899 (103850 settings, 103851 graveyard). Spells 1269900-1269901. World table `mod_temucraft_arachnophobia`. Texts (module_string) 80-84 are Arachnophobia Mode, 90-99 the Temucraft Settings window (messages, "Save my choices for"), 100-116 the window's tooltips. Addon prefix `TSET`.
 
 ## Shared headers
 
-`TemucraftPlayerSettings.h` and `TemucraftModuleText.h` in `src/` are shared with other Temucraft modules and must stay the same everywhere (all modules
+`TemucraftPlayerSettings.h`, `TemucraftSettingsRegistry.h`, `TemucraftAddonMessage.h` and `TemucraftModuleText.h` in `src/` are shared with other Temucraft modules and must stay the same everywhere (all modules
 share one include path). `_tools\check_shared_headers.py` checks the copies (`--fix` copies the canonical one over
-them). This module holds the canonical `TemucraftPlayerSettings.h`; the canonical `TemucraftModuleText.h` is in mod-temucraft. Change the canonical copy, then run the check with `--fix`.
+them). This module holds the canonical `TemucraftPlayerSettings.h` and `TemucraftSettingsRegistry.h`; the canonical `TemucraftModuleText.h` is in mod-temucraft, `TemucraftAddonMessage.h` in mod-temucraft-client-version. Change the canonical copy, then run the check with `--fix`.
