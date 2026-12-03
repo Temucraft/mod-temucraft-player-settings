@@ -169,6 +169,7 @@ namespace
         bool otherMountsDefault = false;     // ride the other faction's mounts, for players who never picked
         bool otherMountsChoice = true;       // players may change it...
         bool otherMountsRestricted = true;   // ...offered only while mod-temucraft-account-wide refuses them
+        uint32 dungeonKillBonus = 0;   // extra creature kill experience in 5-man dungeons, percent (0 = none)
         std::array<Range, S_COUNT> ranges;
     } cfg;
 
@@ -1237,6 +1238,11 @@ public:
 
     void OnPlayerGiveXP(Player* player, uint32& amount, Unit* /*victim*/, uint8 xpSource) override
     {
+        // Dungeon kills (5-man dungeons only: not raids, battlegrounds or the open world) give more experience, for
+        // players and bots alike (bots are players). Before the player's own rate, which still applies on top.
+        if (cfg.dungeonKillBonus && xpSource == XPSOURCE_KILL && amount && player->GetMap() && player->GetMap()->IsNonRaidDungeon())
+            amount += uint32(std::lround(amount * (cfg.dungeonKillBonus / 100.0)));
+
         if (!cfg.enable || !amount)
             return;
         if (!Toggle(player, S_XP_ON))
@@ -1617,6 +1623,7 @@ public:
     void OnAfterConfigLoad(bool /*reload*/) override
     {
         cfg.enable = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.Enable", true);
+        cfg.dungeonKillBonus = std::min<uint32>(sConfigMgr->GetOption<uint32>("Temucraft.PlayerSettings.XP.DungeonKillBonus", 0), 1000);
         cfg.worldChannel = sConfigMgr->GetOption<bool>("Temucraft.PlayerSettings.WorldChannel.Enable", true);
         cfg.worldChannelName = sConfigMgr->GetOption<std::string>("Temucraft.PlayerSettings.WorldChannel.Name", "World");
         cfg.regenHealthSpell = sConfigMgr->GetOption<uint32>("Temucraft.PlayerSettings.Regen.Spell1", 1269900);

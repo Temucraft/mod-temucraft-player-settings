@@ -32,6 +32,15 @@ Temucraft.PlayerSettings.XP.Max = 3
 Temucraft.PlayerSettings.XP.Battleground.Max = 3
 
 #
+#    Temucraft.PlayerSettings.XP.DungeonKillBonus
+#        Description: Extra experience for creature kills in 5-man dungeons, in percent (50 = +50%). Not in raids,
+#                     battlegrounds or the open world. Players and bots alike; each player's own rate still applies
+#                     on top.
+#        Default:     0 - (off)
+
+Temucraft.PlayerSettings.XP.DungeonKillBonus = 0
+
+#
 #    Temucraft.PlayerSettings.Reputation.Max
 #        Description: Highest reputation gain rate a player can pick (lowest 0). Reputation is account-wide.
 #        Default:     2
